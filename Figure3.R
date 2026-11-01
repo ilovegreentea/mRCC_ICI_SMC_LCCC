@@ -325,7 +325,7 @@ library(hdf5r)
 library(SCopeLoomR)
 
 setwd("/work/users/k/y/kyutae/")
-T_cell <- readRDS("/work/users/k/y/kyutae/CAF_C5.rds")
+T_cell <- readRDS("/work/users/k/y/kyutae/T_cell_Tissue_0904.rds")
 CD8<-subset(T_cell, T_NK_cell %in% c('CD8_STR','CD8_TEMRA','pEx','iEx','tEx'))
 sce <- SingleCellExperiment(
   assays = list(counts = as.matrix(GetAssayData(CD8, layer="counts"))),
