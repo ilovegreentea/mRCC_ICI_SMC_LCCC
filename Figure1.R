@@ -100,3 +100,144 @@ oncoplot(
     Patient_ID = patient_colors
   )
 )
+
+
+
+
+
+# Prepare mutation data
+mut_data <- as.data.frame(maf_obj@data) %>%
+  mutate(
+    Tumor_Sample_Barcode = as.character(Tumor_Sample_Barcode),
+    Hugo_Symbol = as.character(Hugo_Symbol)
+  ) %>%
+  filter(
+    Tumor_Sample_Barcode %in% clinical$Tumor_Sample_Barcode,
+    !is.na(Hugo_Symbol),
+    Hugo_Symbol != ""
+  )
+
+# Count unique mutated patients per gene
+gene_counts <- mut_data %>%
+  distinct(Tumor_Sample_Barcode, Hugo_Symbol) %>%
+  count(Hugo_Symbol, name = "N_mutated") %>%
+  arrange(desc(N_mutated))
+
+# Restrict analysis to genes mutated in at least two patients
+genes_to_test <- gene_counts %>%
+  filter(N_mutated >= 2) %>%
+  pull(Hugo_Symbol)
+
+# Perform patient-level Fisher's exact tests
+fisher_results <- map_dfr(genes_to_test, function(gene) {
+  
+  mutated_samples <- mut_data %>%
+    filter(Hugo_Symbol == gene) %>%
+    pull(Tumor_Sample_Barcode) %>%
+    unique()
+  
+  tmp <- clinical %>%
+    mutate(
+      Mutation = ifelse(
+        Tumor_Sample_Barcode %in% mutated_samples,
+        "Mutated",
+        "WT"
+      )
+    )
+  
+  r_mut <- sum(
+    tmp$Response == "Responder" &
+      tmp$Mutation == "Mutated"
+  )
+  
+  r_wt <- sum(
+    tmp$Response == "Responder" &
+      tmp$Mutation == "WT"
+  )
+  
+  nr_mut <- sum(
+    tmp$Response == "Non_responder" &
+      tmp$Mutation == "Mutated"
+  )
+  
+  nr_wt <- sum(
+    tmp$Response == "Non_responder" &
+      tmp$Mutation == "WT"
+  )
+  
+  tab <- matrix(
+    c(
+      r_mut,
+      r_wt,
+      nr_mut,
+      nr_wt
+    ),
+    nrow = 2,
+    byrow = TRUE,
+    dimnames = list(
+      Response = c("Responder", "Non_responder"),
+      Mutation = c("Mutated", "WT")
+    )
+  )
+  
+  ft <- fisher.test(tab)
+  
+  tibble(
+    Gene = gene,
+    Responder_mutated = r_mut,
+    Responder_total = r_mut + r_wt,
+    Nonresponder_mutated = nr_mut,
+    Nonresponder_total = nr_mut + nr_wt,
+    Responder_frequency = r_mut / (r_mut + r_wt),
+    Nonresponder_frequency = nr_mut / (nr_mut + nr_wt),
+    Odds_ratio = unname(ft$estimate),
+    CI_low = ft$conf.int[1],
+    CI_high = ft$conf.int[2],
+    P_value = ft$p.value
+  )
+})
+
+# Multiple-testing correction
+fisher_results <- fisher_results %>%
+  mutate(
+    FDR = p.adjust(P_value, method = "BH")
+  ) %>%
+  arrange(P_value)
+
+# Create formatted table
+fisher_results_formatted <- fisher_results %>%
+  mutate(
+    Responder = paste0(
+      Responder_mutated,
+      "/",
+      Responder_total,
+      " (",
+      round(Responder_frequency * 100, 1),
+      "%)"
+    ),
+    Non_responder = paste0(
+      Nonresponder_mutated,
+      "/",
+      Nonresponder_total,
+      " (",
+      round(Nonresponder_frequency * 100, 1),
+      "%)"
+    ),
+    Odds_ratio = round(Odds_ratio, 3),
+    CI_low = round(CI_low, 3),
+    CI_high = round(CI_high, 3),
+    P_value = signif(P_value, 3),
+    FDR = signif(FDR, 3)
+  ) %>%
+  select(
+    Gene,
+    Responder,
+    Non_responder,
+    Odds_ratio,
+    CI_low,
+    CI_high,
+    P_value,
+    FDR
+  )
+
+print(fisher_results_formatted)
