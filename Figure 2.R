@@ -803,3 +803,272 @@ p1 <- ggplot(summary_ci,
   theme_bw(base_size = 11) 
 p1/p2/p3
 
+
+
+library(Seurat)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+# Modules highlighted at T2 in the manuscript
+modules_use <- c(
+  "Cytotoxicity5",
+  "Cytokine/Cytokine receptor6"
+)
+
+# CD8 subsets highlighted at T2
+subsets_use <- c(
+  "CD8_EFF",
+  "CD8_Temra"
+)
+
+t2_df <- PBMC_T@meta.data %>%
+  filter(
+    Timepoint == "T2",
+    Merged %in% c("CD8_EFF", "CD8_Temra")
+  ) %>%
+  mutate(
+    T2_from_Treatment = as.numeric(as.character(T2_from_Treatment))
+  ) %>%
+  filter(
+    !is.na(T2_from_Treatment),
+    T2_from_Treatment > 0
+  ) %>%
+  select(
+    patients,
+    Response,
+    Merged,
+    T2_from_Treatment,
+    Cytotoxicity5,
+    `Cytokine/Cytokine receptor6`
+  ) %>%
+  group_by(
+    patients,
+    Response,
+    Merged,
+    T2_from_Treatment
+  ) %>%
+  summarise(
+    Cytotoxicity5 = mean(Cytotoxicity5, na.rm = TRUE),
+    `Cytokine/Cytokine receptor6` =
+      mean(`Cytokine/Cytokine receptor6`, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  pivot_longer(
+    cols = c(
+      Cytotoxicity5,
+      `Cytokine/Cytokine receptor6`
+    ),
+    names_to = "Module",
+    values_to = "Score"
+  ) %>%
+  mutate(
+    Score = as.numeric(Score),
+    Merged = recode(
+      Merged,
+      "CD8_EFF" = "CD8_EFF",
+      "CD8_Temra" = "CD8_TEMRA"
+    ),
+    Module = recode(
+      Module,
+      "Cytotoxicity5" = "Cytotoxicity",
+      "Cytokine/Cytokine receptor6" =
+        "Cytokine/Cytokine receptor"
+    )
+  )
+  library(dplyr)
+library(ggplot2)
+library(stringr)
+library(RColorBrewer)
+
+# Clean patient names and response labels
+t2_df_plot <- t2_df %>%
+  mutate(
+    Patient = str_extract(as.character(patients), "RCC\\d+"),
+    Response_group = case_when(
+      Response %in% c("R", "PR", "Responder") ~ "R",
+      TRUE ~ "NR"
+    ),
+    Patient = factor(
+      Patient,
+      levels = Patient %>% unique() %>% 
+        .[order(as.numeric(str_remove(., "RCC")))]
+    ),
+    Merged = factor(
+      Merged,
+      levels = c("CD8_EFF", "CD8_TEMRA")
+    ),
+    Module = factor(
+      Module,
+      levels = c(
+        "Cytokine/Cytokine receptor",
+        "Cytotoxicity"
+      )
+    )
+  )
+
+# Spearman correlation at the patient level
+cor_results <- t2_df_plot %>%
+  group_by(Merged, Module) %>%
+  summarise(
+    n = sum(complete.cases(T2_from_Treatment, Score)),
+    rho = cor(
+      T2_from_Treatment,
+      Score,
+      method = "spearman",
+      use = "complete.obs"
+    ),
+    p = cor.test(
+      T2_from_Treatment,
+      Score,
+      method = "spearman",
+      exact = FALSE
+    )$p.value,
+    .groups = "drop"
+  ) %>%
+  mutate(
+    stat_label = paste0(
+      "\u03c1 = ", sprintf("%.2f", rho),
+      "\nP = ",
+      ifelse(
+        p < 0.001,
+        "<0.001",
+        sprintf("%.3f", p)
+      )
+    )
+  )
+
+print(cor_results)
+
+# Patient-specific colors
+patient_cols <- setNames(
+  brewer.pal(
+    max(3, min(12, nlevels(t2_df_plot$Patient))),
+    "Paired"
+  )[seq_len(nlevels(t2_df_plot$Patient))],
+  levels(t2_df_plot$Patient)
+)
+
+# Publication-style plot
+p_time <- ggplot(
+  t2_df_plot,
+  aes(
+    x = T2_from_Treatment,
+    y = Score,
+    fill = Patient,
+    shape = Response_group
+  )
+) +
+  geom_smooth(
+    aes(group = 1),
+    method = "lm",
+    se = FALSE,
+    color = "grey45",
+    linewidth = 0.65,
+    linetype = "solid"
+  ) +
+  geom_point(
+    size = 3.8,
+    stroke = 0.75,
+    color = "black"
+  ) +
+  geom_text(
+    data = cor_results,
+    aes(
+      x = -Inf,
+      y = Inf,
+      label = stat_label
+    ),
+    inherit.aes = FALSE,
+    hjust = -0.15,
+    vjust = 1.15,
+    size = 3.4
+  ) +
+  facet_grid(
+    Module ~ Merged,
+    scales = "free_y",
+    switch = "y"
+  ) +
+  scale_shape_manual(
+    values = c(
+      "R" = 21,
+      "NR" = 24
+    )
+  ) +
+  scale_fill_manual(
+    values = patient_cols
+  ) +
+  scale_x_continuous(
+    breaks = c(0, 100, 200, 300, 400),
+    limits = c(0, 430),
+    expand = expansion(mult = c(0.01, 0.03))
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0.08, 0.18))
+  ) +
+  guides(
+    fill = guide_legend(
+      title = "Patient",
+      override.aes = list(
+        shape = 21,
+        size = 3.2,
+        color = "black"
+      ),
+      order = 1
+    ),
+    shape = guide_legend(
+      title = "Response",
+      override.aes = list(
+        fill = "white",
+        color = "black",
+        size = 3.2
+      ),
+      order = 2
+    )
+  ) +
+  labs(
+    x = "Days from treatment initiation to T2 sampling",
+    y = "Mean module score"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(
+    axis.title = element_text(
+      face = "bold",
+      size = 11
+    ),
+    axis.text = element_text(
+      color = "black",
+      size = 9.5
+    ),
+    
+    strip.background = element_blank(),
+    strip.text.x = element_text(
+      face = "bold",
+      size = 10.5
+    ),
+    strip.text.y.left = element_text(
+      face = "bold",
+      angle = 90,
+      size = 10
+    ),
+    strip.placement = "outside",
+    
+    panel.spacing.x = unit(0.8, "lines"),
+    panel.spacing.y = unit(0.5, "lines"),
+    
+    legend.position = "right",
+    legend.title = element_text(
+      face = "bold",
+      size = 10
+    ),
+    legend.text = element_text(
+      size = 9
+    ),
+    
+    plot.margin = margin(
+      8, 8, 8, 8
+    )
+  )
+
+p_time
+
