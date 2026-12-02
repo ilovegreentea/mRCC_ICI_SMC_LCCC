@@ -542,4 +542,188 @@ gg2 <- netVisual_bubble(
 
 gg1 + gg2
 
+library(dplyr)
+library(tidyr)
+library(ggplot2)
 
+# 설정
+obj <- RCC_IO_Myeloid
+subtype_col <- "Myeloid_cell"  # 실제 TAM subtype 컬럼명으로 변경
+outdir <- "plots/TAM_proportion"
+dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+
+tam_types <- c(
+  "ABCA1_TAM", "C1QC_TAM", "CCL4_TAM",
+  "GPNMB_TAM", "Prolif_TAM"
+)
+
+tam_colors <- c(
+  ABCA1_TAM = "#78A6BF",
+  C1QC_TAM  = "#EFEDAF",
+  CCL4_TAM  = "#7BC2B8",
+  GPNMB_TAM = "#AEA9C9",
+  Prolif_TAM = "#F0A365"
+)
+
+md <- obj@meta.data %>%
+  transmute(
+    Sample = as.character(sample_name),
+    Patient = as.character(patients),
+    Timepoint = as.character(Timepoint),
+    Response = as.character(Response),
+    Subtype = as.character(.data[[subtype_col]])
+  ) %>%
+  filter(
+    !is.na(Sample), Sample != "",
+    Timepoint %in% c("T0", "T2"),
+    Response %in% c("Responder", "Non_Responder"),
+    Subtype %in% tam_types
+  )
+
+stopifnot(nrow(md) > 0)
+
+# sample에 서로 다른 metadata가 붙어 있는지 확인
+sample_meta <- md %>%
+  distinct(Sample, Patient, Timepoint, Response)
+
+stopifnot(!anyDuplicated(sample_meta$Sample))
+
+# ==================================================
+# C: sample별 비율 — 분모는 해당 sample의 전체 TAM
+# 없는 subtype은 0으로 포함
+# ==================================================
+sample_df <- md %>%
+  count(Sample, Patient, Timepoint, Response, Subtype,
+        name = "Cell_count") %>%
+  complete(
+    nesting(Sample, Patient, Timepoint, Response),
+    Subtype = tam_types,
+    fill = list(Cell_count = 0L)
+  ) %>%
+  group_by(Sample, Patient, Timepoint, Response) %>%
+  mutate(
+    Total_TAM_cells = sum(Cell_count),
+    Proportion = Cell_count / Total_TAM_cells
+  ) %>%
+  ungroup() %>%
+  mutate(
+    Timepoint = factor(Timepoint, c("T0", "T2")),
+    Response = factor(
+      Response, c("Responder", "Non_Responder")
+    ),
+    Subtype = factor(Subtype, tam_types)
+  )
+
+# Response별 T0 vs T2: unpaired Wilcoxon, raw P
+stats_df <- sample_df %>%
+  group_by(Response, Subtype) %>%
+  summarise(
+    n_T0 = sum(Timepoint == "T0"),
+    n_T2 = sum(Timepoint == "T2"),
+    P = {
+      x <- Proportion[Timepoint == "T0"]
+      y <- Proportion[Timepoint == "T2"]
+      
+      if (!length(x) || !length(y) ||
+          length(unique(c(x, y))) < 2) {
+        NA_real_
+      } else {
+        suppressWarnings(
+          wilcox.test(x, y, paired = FALSE)$p.value
+        )
+      }
+    },
+    .groups = "drop"
+  ) %>%
+  mutate(
+    label = if_else(
+      is.na(P), "NA",
+      format.pval(P, digits = 2, eps = 0.001)
+    )
+  )
+
+p_C <- ggplot(
+  sample_df,
+  aes(Timepoint, Proportion, fill = Timepoint)
+) +
+  geom_boxplot(width = 0.6, outlier.shape = NA) +
+  geom_point(size = 1.6, alpha = 0.7) +
+  geom_segment(
+    data = stats_df,
+    aes(x = 1, xend = 2, y = 0.94, yend = 0.94),
+    inherit.aes = FALSE
+  ) +
+  geom_text(
+    data = stats_df,
+    aes(x = 1.5, y = 0.98, label = label),
+    inherit.aes = FALSE,
+    size = 3
+  ) +
+  facet_grid(
+    Response ~ Subtype,
+    labeller = labeller(
+      Response = c(
+        Responder = "R",
+        Non_Responder = "NR"
+      )
+    )
+  ) +
+  scale_fill_manual(
+    values = c(T0 = "#7CBDA9", T2 = "#A6B4CC"),
+    guide = "none"
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1.05),
+    breaks = c(0, 0.25, 0.5, 0.75, 1)
+  ) +
+  labs(x = NULL, y = "Proportion", title = "TAM Proportion") +
+  theme_bw(base_size = 11) +
+  theme(
+    strip.background = element_blank(),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+# ==================================================
+# B: Response × Timepoint별 pooled cell proportion
+# ==================================================
+pooled_df <- sample_df %>%
+  group_by(Timepoint, Response, Subtype) %>%
+  summarise(Cell_count = sum(Cell_count), .groups = "drop") %>%
+  group_by(Timepoint, Response) %>%
+  mutate(
+    Total_TAM_cells = sum(Cell_count),
+    Proportion = Cell_count / Total_TAM_cells
+  ) %>%
+  ungroup()
+
+p_B <- ggplot(
+  pooled_df,
+  aes(Response, Proportion, fill = Subtype)
+) +
+  geom_col(width = 0.9) +
+  facet_grid(
+    ~ Timepoint,
+    switch = "x"
+  ) +
+  scale_x_discrete(
+    labels = c(Responder = "R", Non_Responder = "NR")
+  ) +
+  scale_fill_manual(values = tam_colors, drop = FALSE) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    expand = c(0, 0)
+  ) +
+  labs(
+    x = NULL, y = "Proportion",
+    fill = NULL, title = "TAM Proportion"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(
+    strip.background = element_blank(),
+    strip.placement = "outside",
+    panel.spacing.x = grid::unit(0.2, "lines"),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+p_B
+p_C
